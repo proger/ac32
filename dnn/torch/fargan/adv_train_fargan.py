@@ -4,6 +4,7 @@ import random
 import numpy as np
 import sys
 import math as m
+import time
 
 import torch
 from torch import nn
@@ -68,6 +69,118 @@ def optimizer_to(optimizer, device):
             if torch.is_tensor(value):
                 state[key] = value.to(device)
 
+def metric_path(name):
+    return name.replace('.', '/')
+
+def tensor_rms(x):
+    x = x.detach().float()
+    return torch.sqrt(torch.mean(x * x)).cpu().item()
+
+class MetricLogger:
+    def __init__(self, root):
+        self.root = root
+        self.files = {}
+        os.makedirs(root, exist_ok=True)
+
+    def write(self, name, step, value):
+        if value is None:
+            return
+        path = os.path.join(self.root, name)
+        handle = self.files.get(path)
+        if handle is None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            handle = open(path, 'a', buffering=1)
+            self.files[path] = handle
+        handle.write(f"{step} {float(value):.9g}\n")
+
+    def close(self):
+        for handle in self.files.values():
+            handle.close()
+        self.files.clear()
+
+class ActivationRMS:
+    def __init__(self):
+        self.stats = {}
+        self.enabled = False
+
+    def add(self, name, value):
+        if not self.enabled:
+            return
+        if isinstance(value, (tuple, list)):
+            value = next((v for v in value if torch.is_tensor(v)), None)
+        if not torch.is_tensor(value):
+            return
+        value = value.detach().float()
+        sum_sq, count = self.stats.get(name, (0.0, 0))
+        self.stats[name] = (sum_sq + torch.sum(value * value).cpu().item(), count + value.numel())
+
+    def write(self, logger, step):
+        for name, (sum_sq, count) in self.stats.items():
+            if count > 0:
+                logger.write(f'activation_rms/{name}', step, m.sqrt(sum_sq / count))
+        self.stats.clear()
+
+def register_activation_hooks(model, activation_rms):
+    names = {
+        'cond_net.pembed': 'cond_net/pembed',
+        'cond_net.fdense1': 'cond_net/fdense1',
+        'cond_net.fconv1': 'cond_net/fconv1',
+        'cond_net.fdense2': 'cond_net/fdense2',
+        'sig_net.cond_gain_dense': 'sig_net/cond_gain_dense',
+        'sig_net.fwc0': 'sig_net/fwc0/out',
+        'sig_net.fwc0.glu': 'sig_net/fwc0/glu',
+        'sig_net.gru1': 'sig_net/gru1',
+        'sig_net.gru1_glu': 'sig_net/gru1_glu',
+        'sig_net.gru2': 'sig_net/gru2',
+        'sig_net.gru2_glu': 'sig_net/gru2_glu',
+        'sig_net.gru3': 'sig_net/gru3',
+        'sig_net.gru3_glu': 'sig_net/gru3_glu',
+        'sig_net.skip_dense': 'sig_net/skip_dense',
+        'sig_net.skip_glu': 'sig_net/skip_glu',
+        'sig_net.sig_dense_out': 'sig_net/sig_dense_out',
+        'sig_net.gain_dense_out': 'sig_net/gain_dense_out',
+    }
+    hooks = []
+    for name, module in model.named_modules():
+        if name in names:
+            hooks.append(module.register_forward_hook(
+                lambda module, inputs, output, name=names[name]: activation_rms.add(name, output)))
+    return hooks
+
+def log_param_metrics(logger, step, module, optimizer, before=None, include_frozen=True):
+    for name, param in module.named_parameters():
+        if not include_frozen and not param.requires_grad:
+            continue
+        path = metric_path(name)
+        logger.write(f'param_rms/{path}', step, tensor_rms(param.data))
+        if param.grad is not None:
+            logger.write(f'grad_rms/{path}', step, tensor_rms(param.grad))
+        else:
+            logger.write(f'grad_rms/{path}', step, 0.0)
+        if before is not None and name in before:
+            logger.write(f'update_rms/{path}', step, tensor_rms(param.data - before[name]))
+        else:
+            logger.write(f'update_rms/{path}', step, 0.0)
+        state = optimizer.state.get(param)
+        if state is not None:
+            if 'exp_avg' in state:
+                logger.write(f'optimizer/exp_avg_rms/{path}', step, tensor_rms(state['exp_avg']))
+            if 'exp_avg_sq' in state:
+                logger.write(f'optimizer/exp_avg_sq_rms/{path}', step, tensor_rms(state['exp_avg_sq']))
+
+def snapshot_params(module):
+    return {name: param.detach().clone() for name, param in module.named_parameters() if param.requires_grad}
+
+def log_discriminator_activation_metrics(logger, step, scores_real, scores_gen):
+    for d, (real_scale, gen_scale) in enumerate(zip(scores_real, scores_gen)):
+        for layer, (real_value, gen_value) in enumerate(zip(real_scale, gen_scale)):
+            real_value = real_value.detach().float()
+            gen_value = gen_value.detach().float()
+            sum_sq = torch.sum(real_value * real_value).cpu().item() + torch.sum(gen_value * gen_value).cpu().item()
+            count = real_value.numel() + gen_value.numel()
+            if count > 0:
+                logger.write(f'activation_rms/discriminators/{d}/layers/{layer}', step, m.sqrt(sum_sq / count))
+
 parser = argparse.ArgumentParser()
 
 parser.add_argument('features', type=str, help='path to feature file in .f32 format')
@@ -92,6 +205,9 @@ training_group.add_argument('--lr-decay', type=float, help='learning rate decay 
 training_group.add_argument('--initial-checkpoint', type=str, help='initial checkpoint to start training from, default: None', default=None)
 training_group.add_argument('--reg-weight', type=float, help='regression loss weight, default: 1.0', default=1.0)
 training_group.add_argument('--fmap-weight', type=float, help='feature matching loss weight, default: 1.0', default=1.)
+training_group.add_argument('--metrics-dir', type=str, help='metric output directory, default: <output>/metrics', default=None)
+training_group.add_argument('--metrics-interval', type=int, help='parameter/optimizer metric interval in steps, default: 1', default=1)
+training_group.add_argument('--activation-metrics-interval', type=int, help='activation RMS interval in steps, default: 100', default=100)
 
 args = parser.parse_args()
 
@@ -208,13 +324,20 @@ spect_loss =  MultiResolutionSTFTLoss(device).to(device)
 
 set_adv_trainable(model, resume_adv)
 if __name__ == '__main__':
+    metrics_dir = args.metrics_dir if args.metrics_dir is not None else os.path.join(args.output, 'metrics')
+    metrics = MetricLogger(metrics_dir)
+    activation_rms = ActivationRMS()
+    activation_hooks = register_activation_hooks(model, activation_rms)
+
     model.to(device)
     disc.to(device)
     if resume_adv:
         optimizer_to(optimizer, device)
         optimizer_to(optimizer_disc, device)
 
+    last_step_end = time.perf_counter()
     for epoch in range(start_epoch, epochs + 1):
+        epoch_start = time.perf_counter()
 
         m_r = 0
         m_f = 0
@@ -231,6 +354,13 @@ if __name__ == '__main__':
         print(f"training epoch {epoch}...")
         with tqdm.tqdm(dataloader, unit='batch') as tepoch:
             for i, (features, periods, target, lpc) in enumerate(tepoch):
+                current_step = batch_count
+                step_start = time.perf_counter()
+                data_time = step_start - last_step_end
+                sample_param_metrics = args.metrics_interval > 0 and current_step % args.metrics_interval == 0
+                sample_activation_metrics = args.activation_metrics_interval > 0 and current_step % args.activation_metrics_interval == 0
+                activation_rms.enabled = sample_activation_metrics
+
                 if not resume_adv and epoch == 1 and i == 400:
                     set_adv_trainable(model, True)
 
@@ -258,6 +388,7 @@ if __name__ == '__main__':
                 pre = target[:, :nb_pre*160]
                 output, _ = model(features, periods, target.size(1)//160 - nb_pre, pre=pre, states=None)
                 output = torch.cat([pre, output], -1)
+                forward_end = time.perf_counter()
 
 
                 # discriminator update
@@ -280,8 +411,12 @@ if __name__ == '__main__':
                 running_wc += winning_chance
 
                 disc.zero_grad()
+                disc_before = snapshot_params(disc) if sample_param_metrics else None
+                disc_backward_start = time.perf_counter()
                 disc_loss.backward()
+                disc_backward_end = time.perf_counter()
                 optimizer_disc.step()
+                disc_optimizer_end = time.perf_counter()
 
                 # model update
                 scores_gen = disc(output.unsqueeze(1))
@@ -301,12 +436,16 @@ if __name__ == '__main__':
 
                 reg_weight = args.reg_weight# + 15./(1 + (batch_count/7600.))
                 gen_loss = reg_weight * reg_loss +  feat_loss + loss_gen
+                forward_end = time.perf_counter()
 
                 model.zero_grad()
 
-
+                model_before = snapshot_params(model) if sample_param_metrics else None
+                gen_backward_start = time.perf_counter()
                 gen_loss.backward()
+                gen_backward_end = time.perf_counter()
                 optimizer.step()
+                gen_optimizer_end = time.perf_counter()
 
                 #model.clip_weights()
 
@@ -319,6 +458,52 @@ if __name__ == '__main__':
                 running_fmap_loss += feat_loss.detach().cpu().item()
                 running_reg_loss += reg_loss.detach().cpu().item()
 
+                metrics.write('loss/adversarial', current_step, gen_loss.detach().cpu().item())
+                metrics.write('loss/content', current_step, cont_loss.detach().cpu().item())
+                metrics.write('loss/signal', current_step, cont_loss.detach().cpu().item())
+                metrics.write('loss/spectral', current_step, specc_loss.detach().cpu().item())
+                metrics.write('loss/generator', current_step, loss_gen.detach().cpu().item())
+                metrics.write('loss/discriminator', current_step, disc_loss.detach().cpu().item())
+                metrics.write('loss/feature_matching', current_step, feat_loss.detach().cpu().item())
+                metrics.write('loss/regularization', current_step, reg_loss.detach().cpu().item())
+
+                metrics.write('generator/output_rms', current_step, tensor_rms(output))
+                metrics.write('generator/output_peak', current_step, torch.max(torch.abs(output.detach())).cpu().item())
+                metrics.write('generator/clipping_fraction', current_step, torch.mean((torch.abs(output.detach()) >= 0.999).float()).cpu().item())
+                metrics.write('generator/residual_rms', current_step, tensor_rms(output - target))
+
+                metrics.write('discriminator/real_score', current_step, m_r)
+                metrics.write('discriminator/fake_score', current_step, m_f)
+                metrics.write('discriminator/real_score_std', current_step, s_r)
+                metrics.write('discriminator/fake_score_std', current_step, s_f)
+
+                metrics.write('optimizer/lr_generator', current_step, optimizer.param_groups[0]['lr'])
+                metrics.write('optimizer/lr_discriminator', current_step, optimizer_disc.param_groups[0]['lr'])
+                metrics.write('optimizer/batch_count', current_step, batch_count)
+
+                step_end = time.perf_counter()
+                metrics.write('runtime/step_time', current_step, step_end - step_start)
+                metrics.write('runtime/data_time', current_step, data_time)
+                metrics.write('runtime/forward_time', current_step, forward_end - step_start)
+                metrics.write('runtime/backward_time_discriminator', current_step, disc_backward_end - disc_backward_start)
+                metrics.write('runtime/backward_time_generator', current_step, gen_backward_end - gen_backward_start)
+                metrics.write('runtime/optimizer_time_discriminator', current_step, disc_optimizer_end - disc_backward_end)
+                metrics.write('runtime/optimizer_time_generator', current_step, gen_optimizer_end - gen_backward_end)
+                metrics.write('runtime/samples_per_second', current_step, target.numel() / max(step_end - step_start, 1e-12))
+                if torch.cuda.is_available():
+                    metrics.write('runtime/gpu_memory/cuda0/allocated_mb', current_step, torch.cuda.memory_allocated() / (1024 * 1024))
+                    metrics.write('runtime/gpu_memory/cuda0/reserved_mb', current_step, torch.cuda.memory_reserved() / (1024 * 1024))
+
+                if sample_param_metrics:
+                    log_param_metrics(metrics, current_step, model, optimizer, model_before)
+                    log_param_metrics(metrics, current_step, disc, optimizer_disc, disc_before, include_frozen=False)
+
+                if sample_activation_metrics:
+                    activation_rms.write(metrics, current_step)
+                    log_discriminator_activation_metrics(metrics, current_step, scores_real, scores_gen)
+                else:
+                    activation_rms.stats.clear()
+
 
 
                 tepoch.set_postfix(cont_loss=f"{running_cont_loss/(i+1):8.5f}",
@@ -330,8 +515,10 @@ if __name__ == '__main__':
                                    wc = f"{running_wc/(i+1):8.5f}",
                                    )
                 batch_count = batch_count + 1
+                last_step_end = time.perf_counter()
 
         # save checkpoint
+        checkpoint_start = time.perf_counter()
         checkpoint_path = os.path.join(checkpoint_dir, f'fargan{args.suffix}_adv_{epoch}.pth')
         checkpoint['state_dict'] = model.state_dict()
         checkpoint['disc_state_dict'] = disc.state_dict()
@@ -351,3 +538,10 @@ if __name__ == '__main__':
         }
         checkpoint['epoch'] = epoch
         torch.save(checkpoint, checkpoint_path)
+        checkpoint_end = time.perf_counter()
+        metrics.write('runtime/checkpoint_time', batch_count, checkpoint_end - checkpoint_start)
+        metrics.write('runtime/epoch_time', batch_count, checkpoint_end - epoch_start)
+
+    for hook in activation_hooks:
+        hook.remove()
+    metrics.close()

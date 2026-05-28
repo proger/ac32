@@ -31,6 +31,7 @@ runtime/step_time
 runtime/samples_per_second
 runtime/gpu_memory/cuda0/allocated_mb
 runtime/gpu_memory/cuda0/reserved_mb
+# grad_rms, param_rms, update_rms, and optimizer buffer streams are sampled every step by default.
 grad_rms/cond_net/pembed/weight
 grad_rms/cond_net/fdense1/weight
 grad_rms/cond_net/fconv1/weight
@@ -453,7 +454,7 @@ activation_rms/cond_net/fdense1
 activation_rms/cond_net/fconv1
 activation_rms/cond_net/fdense2
 activation_rms/sig_net/cond_gain_dense
-activation_rms/sig_net/fwc0
+activation_rms/sig_net/fwc0/out
 activation_rms/sig_net/fwc0/glu
 activation_rms/sig_net/gru1
 activation_rms/sig_net/gru1_glu
