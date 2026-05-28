@@ -109,6 +109,27 @@ def gen_phase_embedding(periods, frame_size):
     embed = torch.reshape(embed, (batch_size, -1))
     return torch.cos(embed), torch.sin(embed)
 
+@torch.no_grad()
+def orthogonal_(w):
+    flat = w.view(w.size(0), -1)
+    a = torch.randn_like(flat)
+
+    if flat.size(0) < flat.size(1):
+        a = a.t()
+
+    qs = []
+    for v in a:
+        for q in qs:
+            v = v - (v @ q) * q
+        qs.append(v / v.norm().clamp_min(1e-12))
+
+    q = torch.stack(qs)
+    if flat.size(0) < flat.size(1):
+        q = q.t()
+
+    flat.copy_(q)
+    return w
+
 class GLU(nn.Module):
     def __init__(self, feat_size, softquant=False):
         super(GLU, self).__init__()
@@ -127,7 +148,7 @@ class GLU(nn.Module):
         for m in self.modules():
             if isinstance(m, nn.Conv1d) or isinstance(m, nn.ConvTranspose1d)\
             or isinstance(m, nn.Linear) or isinstance(m, nn.Embedding):
-                nn.init.orthogonal_(m.weight.data)
+                orthogonal_(m.weight.data)
 
     def forward(self, x):
 
@@ -156,7 +177,7 @@ class FWConv(nn.Module):
         for m in self.modules():
             if isinstance(m, nn.Conv1d) or isinstance(m, nn.ConvTranspose1d)\
             or isinstance(m, nn.Linear) or isinstance(m, nn.Embedding):
-                nn.init.orthogonal_(m.weight.data)
+                orthogonal_(m.weight.data)
 
     def forward(self, x, state):
         xcat = torch.cat((state, x), -1)

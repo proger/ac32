@@ -31,6 +31,43 @@ def fmap_loss(scores_real, scores_gen):
 
     return loss_feat
 
+def set_adv_trainable(model, trainable):
+    for param in model.parameters():
+        param.requires_grad = trainable
+    if trainable:
+        for param in model.cond_net.parameters():
+            param.requires_grad = False
+        for param in model.sig_net.cond_gain_dense.parameters():
+            param.requires_grad = False
+
+def get_rng_state():
+    state = {
+        'torch': torch.get_rng_state(),
+        'numpy': np.random.get_state(),
+        'random': random.getstate()
+    }
+    if torch.cuda.is_available():
+        state['cuda'] = torch.cuda.get_rng_state_all()
+    return state
+
+def set_rng_state(state):
+    if not isinstance(state, dict):
+        return
+    if 'torch' in state:
+        torch.set_rng_state(state['torch'])
+    if 'numpy' in state:
+        np.random.set_state(state['numpy'])
+    if 'random' in state:
+        random.setstate(state['random'])
+    if 'cuda' in state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state['cuda'])
+
+def optimizer_to(optimizer, device):
+    for state in optimizer.state.values():
+        for key, value in state.items():
+            if torch.is_tensor(value):
+                state[key] = value.to(device)
+
 parser = argparse.ArgumentParser()
 
 parser.add_argument('features', type=str, help='path to feature file in .f32 format')
@@ -110,11 +147,22 @@ disc = osce_models.model_dict[disc_name](
     noise_gain=0.0
 )
 
-if type(args.initial_checkpoint) != type(None):
-    checkpoint = torch.load(args.initial_checkpoint, map_location='cpu')
-    model.load_state_dict(checkpoint['state_dict'], strict=False)
+loaded_checkpoint = None
+start_epoch = 1
+if args.initial_checkpoint is not None:
+    loaded_checkpoint = torch.load(args.initial_checkpoint, map_location='cpu', weights_only=False)
+    model.load_state_dict(loaded_checkpoint['state_dict'], strict=False)
+    checkpoint.update(loaded_checkpoint)
 
-checkpoint['state_dict']    = model.state_dict()
+checkpoint['batch_size'] = batch_size
+checkpoint['lr'] = lr
+checkpoint['lr_decay'] = lr_decay
+checkpoint['epochs'] = epochs
+checkpoint['sequence_length'] = sequence_length
+checkpoint['adam_betas'] = adam_betas
+checkpoint['model_args'] = ()
+checkpoint['model_kwargs'] = {'cond_size': cond_size, 'gamma': args.gamma, 'softquant': args.softquant}
+checkpoint['state_dict'] = model.state_dict()
 
 
 dataset = FARGANDataset(features_file, signal_file, sequence_length=sequence_length)
@@ -129,19 +177,44 @@ optimizer_disc = torch.optim.AdamW([p for p in disc.parameters() if p.requires_g
 scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer=optimizer, lr_lambda=lambda x : 1 / (1 + lr_decay * x))
 scheduler_disc = torch.optim.lr_scheduler.LambdaLR(optimizer=optimizer_disc, lr_lambda=lambda x : 1 / (1 + lr_decay * x))
 
+resume_adv = False
+batch_count = 0
+if loaded_checkpoint is not None:
+    disc_state = loaded_checkpoint.get('disc_state_dict', loaded_checkpoint.get('disc_sate_dict'))
+    if disc_state is not None:
+        disc.load_state_dict(disc_state, strict=True)
+        resume_adv = True
+    if 'optimizer_state_dict' in loaded_checkpoint:
+        optimizer.load_state_dict(loaded_checkpoint['optimizer_state_dict'])
+        resume_adv = True
+    if 'optimizer_disc_state_dict' in loaded_checkpoint:
+        optimizer_disc.load_state_dict(loaded_checkpoint['optimizer_disc_state_dict'])
+        resume_adv = True
+    if 'scheduler_state_dict' in loaded_checkpoint:
+        scheduler.load_state_dict(loaded_checkpoint['scheduler_state_dict'])
+    if 'scheduler_disc_state_dict' in loaded_checkpoint:
+        scheduler_disc.load_state_dict(loaded_checkpoint['scheduler_disc_state_dict'])
+    if resume_adv:
+        start_epoch = int(loaded_checkpoint.get('epoch', 0)) + 1
+        batch_count = int(loaded_checkpoint.get('batch_count', 0))
+        set_rng_state(loaded_checkpoint.get('rng_state'))
+        print(f"resuming adversarial training from epoch {start_epoch} using {args.initial_checkpoint}")
+    else:
+        print(f"initializing generator from {args.initial_checkpoint}")
+
 states = None
 
 spect_loss =  MultiResolutionSTFTLoss(device).to(device)
 
-for param in model.parameters():
-    param.requires_grad = False
-
-batch_count = 0
+set_adv_trainable(model, resume_adv)
 if __name__ == '__main__':
     model.to(device)
     disc.to(device)
+    if resume_adv:
+        optimizer_to(optimizer, device)
+        optimizer_to(optimizer_disc, device)
 
-    for epoch in range(1, epochs + 1):
+    for epoch in range(start_epoch, epochs + 1):
 
         m_r = 0
         m_f = 0
@@ -158,13 +231,8 @@ if __name__ == '__main__':
         print(f"training epoch {epoch}...")
         with tqdm.tqdm(dataloader, unit='batch') as tepoch:
             for i, (features, periods, target, lpc) in enumerate(tepoch):
-                if epoch == 1 and i == 400:
-                    for param in model.parameters():
-                        param.requires_grad = True
-                    for param in model.cond_net.parameters():
-                        param.requires_grad = False
-                    for param in model.sig_net.cond_gain_dense.parameters():
-                        param.requires_grad = False
+                if not resume_adv and epoch == 1 and i == 400:
+                    set_adv_trainable(model, True)
 
                 optimizer.zero_grad()
                 features = features.to(device)
@@ -266,7 +334,14 @@ if __name__ == '__main__':
         # save checkpoint
         checkpoint_path = os.path.join(checkpoint_dir, f'fargan{args.suffix}_adv_{epoch}.pth')
         checkpoint['state_dict'] = model.state_dict()
-        checkpoint['disc_sate_dict'] = disc.state_dict()
+        checkpoint['disc_state_dict'] = disc.state_dict()
+        checkpoint['disc_sate_dict'] = checkpoint['disc_state_dict']
+        checkpoint['optimizer_state_dict'] = optimizer.state_dict()
+        checkpoint['optimizer_disc_state_dict'] = optimizer_disc.state_dict()
+        checkpoint['scheduler_state_dict'] = scheduler.state_dict()
+        checkpoint['scheduler_disc_state_dict'] = scheduler_disc.state_dict()
+        checkpoint['batch_count'] = batch_count
+        checkpoint['rng_state'] = get_rng_state()
         checkpoint['loss'] = {
             'cont': running_cont_loss / len(dataloader),
             'gen': running_gen_loss / len(dataloader),

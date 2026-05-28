@@ -38,7 +38,7 @@ signal_file = args.output
 
 device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
 
-checkpoint = torch.load(args.model, map_location='cpu')
+checkpoint = torch.load(args.model, map_location='cpu', weights_only=False)
 
 model = fargan.FARGAN(*checkpoint['model_args'], **checkpoint['model_kwargs'])
 
