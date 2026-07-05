@@ -74,6 +74,13 @@ void compute_noise(int *noise, float noise_std) {
 }
 
 
+static short float2short(float x)
+{
+  int i;
+  i = (int)floor(.5+x);
+  return IMAX(-32767, IMIN(32767, i));
+}
+
 void write_audio(LPCNetEncState *st, const short *pcm, const int *noise, FILE *file) {
   int i, k;
   for (k=0;k<4;k++) {
@@ -104,11 +111,29 @@ void write_audio(LPCNetEncState *st, const short *pcm, const int *noise, FILE *f
   }
 }
 
-static short float2short(float x)
+static float period_to_fargan_feature(float period)
 {
-  int i;
-  i = (int)floor(.5+x);
-  return IMAX(-32767, IMIN(32767, i));
+  period = MIN16(160.f, MAX16(32.f, period));
+  return log2f(256.f/period) - 1.5f;
+}
+
+static void write_fargan_features(LPCNetEncState *st, FILE *file)
+{
+  int i, k;
+  for (k=0;k<4;k++) {
+    float features[20];
+    float period;
+    for (i=0;i<NB_BANDS;i++) features[i] = st->features[k][i];
+    period = floorf(.5f + .1f + 50.f*st->features[k][2*NB_BANDS] + 100.f);
+    features[18] = period_to_fargan_feature(period);
+    features[19] = st->features[k][2*NB_BANDS + 1];
+    fwrite(features, sizeof(features[0]), 20, file);
+  }
+}
+
+static void write_fargan_audio(const short *pcm, FILE *file)
+{
+  fwrite(pcm, sizeof(pcm[0]), 4*FRAME_SIZE, file);
 }
 
 int main(int argc, char **argv) {
@@ -143,6 +168,7 @@ int main(int argc, char **argv) {
   int encode = 0;
   int decode = 0;
   int quantize = 0;
+  int fargan_train = 0;
   st = lpcnet_encoder_create();
   if (getenv("LPCNET_TRAIN_FRAMES") != NULL) {
     train_frame_limit = atoi(getenv("LPCNET_TRAIN_FRAMES"));
@@ -155,6 +181,15 @@ int main(int argc, char **argv) {
   if (argc == 5 && strcmp(argv[1], "-qtrain")==0) {
       training = 1;
       quantize = 1;
+  }
+  if (argc == 5 && strcmp(argv[1], "-fargan-train")==0) {
+      training = 1;
+      fargan_train = 1;
+  }
+  if (argc == 5 && strcmp(argv[1], "-qfargan-train")==0) {
+      training = 1;
+      quantize = 1;
+      fargan_train = 1;
   }
   if (argc == 4 && strcmp(argv[1], "-test")==0) training = 0;
   if (argc == 4 && strcmp(argv[1], "-qtest")==0) {
@@ -172,6 +207,9 @@ int main(int argc, char **argv) {
   }
   if (training == -1) {
     fprintf(stderr, "usage: %s -train <speech> <features out> <pcm out>\n", argv[0]);
+    fprintf(stderr, "  or   %s -qtrain <speech> <features out> <pcm out>\n", argv[0]);
+    fprintf(stderr, "  or   %s -fargan-train <speech> <fargan features out> <target s16 out>\n", argv[0]);
+    fprintf(stderr, "  or   %s -qfargan-train <speech> <fargan features out> <target s16 out>\n", argv[0]);
     fprintf(stderr, "  or   %s -test <speech> <features out>\n", argv[0]);
     return 1;
   }
@@ -286,8 +324,11 @@ int main(int argc, char **argv) {
     /* Running on groups of 4 frames. */
     if (st->pcount == 4) {
       unsigned char buf[LPCNET_COMPRESSED_SIZE];
-      process_superframe(st, buf, ffeat, encode, quantize);
-      if (fpcm) write_audio(st, pcmbuf, noisebuf, fpcm);
+      process_superframe(st, buf, fargan_train ? NULL : ffeat, encode, quantize);
+      if (fargan_train) {
+        write_fargan_features(st, ffeat);
+        write_fargan_audio(pcmbuf, fpcm);
+      } else if (fpcm) write_audio(st, pcmbuf, noisebuf, fpcm);
       st->pcount = 0;
     }
     //if (fpcm) fwrite(pcm, sizeof(short), FRAME_SIZE, fpcm);
