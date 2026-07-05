@@ -154,12 +154,24 @@ class MultiResolutionSTFTLoss(torch.nn.Module):
 
     def __init__(self,
                  device,
-                 fft_sizes=[2560, 1280, 640, 320, 160, 80],
-                 hop_sizes=[640, 320, 160, 80, 40, 20],
-                 win_lengths=[2560, 1280, 640, 320, 160, 80],
+                 sample_rate=16000,
+                 fft_sizes=None,
+                 hop_sizes=None,
+                 win_lengths=None,
                  window="hann_window"):
 
         super(MultiResolutionSTFTLoss, self).__init__()
+        if fft_sizes is None:
+            fft_sizes = [2560, 1280, 640, 320, 160, 80]
+        if hop_sizes is None:
+            hop_sizes = [640, 320, 160, 80, 40, 20]
+        if win_lengths is None:
+            win_lengths = [2560, 1280, 640, 320, 160, 80]
+        if sample_rate != 16000:
+            scale = sample_rate / 16000
+            fft_sizes = [max(1, int(round(v * scale))) for v in fft_sizes]
+            hop_sizes = [max(1, int(round(v * scale))) for v in hop_sizes]
+            win_lengths = [max(1, int(round(v * scale))) for v in win_lengths]
         assert len(fft_sizes) == len(hop_sizes) == len(win_lengths)
         self.stft_losses = torch.nn.ModuleList()
         for fs, ss, wl in zip(fft_sizes, hop_sizes, win_lengths):

@@ -151,7 +151,9 @@ if loaded_checkpoint is not None:
 
 states = None
 
-spect_loss =  MultiResolutionSTFTLoss(device).to(device)
+sample_rate = 8000 if args.data_format in ['ac32', 'ac32-fargan'] else 16000
+print(f"STFT loss sample_rate: {sample_rate}")
+spect_loss =  MultiResolutionSTFTLoss(device, sample_rate=sample_rate).to(device)
 
 if __name__ == '__main__':
     model.to(device)
