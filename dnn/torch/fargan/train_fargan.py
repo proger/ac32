@@ -1,6 +1,7 @@
 import os
 import argparse
 import random
+import re
 import numpy as np
 
 import torch
@@ -39,6 +40,22 @@ def optimizer_to(optimizer, device):
         for key, value in state.items():
             if torch.is_tensor(value):
                 state[key] = value.to(device)
+
+
+def find_latest_checkpoint(checkpoint_dir, suffix):
+    if not os.path.isdir(checkpoint_dir):
+        return None
+    pattern = re.compile(rf'^fargan{re.escape(suffix)}_(\d+)\.pth$')
+    best = None
+    for name in os.listdir(checkpoint_dir):
+        match = pattern.match(name)
+        if match is None:
+            continue
+        epoch = int(match.group(1))
+        path = os.path.join(checkpoint_dir, name)
+        if best is None or epoch > best[0]:
+            best = (epoch, path)
+    return None if best is None else best[1]
 
 parser = argparse.ArgumentParser()
 
@@ -116,8 +133,13 @@ model = fargan.FARGAN(*checkpoint['model_args'], **checkpoint['model_kwargs'])
 loaded_checkpoint = None
 start_epoch = 1
 batch_count = 0
-if type(args.initial_checkpoint) != type(None):
-    loaded_checkpoint = torch.load(args.initial_checkpoint, map_location='cpu')
+checkpoint_path = args.initial_checkpoint
+if checkpoint_path is None:
+    checkpoint_path = find_latest_checkpoint(checkpoint_dir, args.suffix)
+    if checkpoint_path is not None:
+        print(f"auto-resuming from latest checkpoint: {checkpoint_path}")
+if checkpoint_path is not None:
+    loaded_checkpoint = torch.load(checkpoint_path, map_location='cpu')
     checkpoint = loaded_checkpoint
     model.load_state_dict(loaded_checkpoint['state_dict'], strict=False)
     start_epoch = int(loaded_checkpoint.get('epoch', 0)) + 1
