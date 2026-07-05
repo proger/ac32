@@ -12,7 +12,7 @@ import torch.nn.functional as F
 import tqdm
 
 import fargan
-from dataset import FARGANDataset
+from dataset import AC32FARGANDataset, FARGANDataset
 from stft_loss import *
 
 source_dir = os.path.split(os.path.abspath(__file__))[0]
@@ -184,11 +184,12 @@ def log_discriminator_activation_metrics(logger, step, scores_real, scores_gen):
 parser = argparse.ArgumentParser()
 
 parser.add_argument('features', type=str, help='path to feature file in .f32 format')
-parser.add_argument('signal', type=str, help='path to signal file in .s16 format')
+parser.add_argument('signal', type=str, help='path to signal file (.s16/.pcm/.sw for fargan, .u8 for ac32)')
 parser.add_argument('output', type=str, help='path to output folder')
 
 parser.add_argument('--suffix', type=str, help="model name suffix", default="")
 parser.add_argument('--cuda-visible-devices', type=str, help="comma separates list of cuda visible device indices, default: CUDA_VISIBLE_DEVICES", default=None)
+parser.add_argument('--data-format', choices=['fargan', 'ac32'], default='fargan', help='training data format, default: fargan')
 
 
 model_group = parser.add_argument_group(title="model parameters")
@@ -248,20 +249,25 @@ device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cp
 
 checkpoint['model_args']    = ()
 checkpoint['model_kwargs']  = {'cond_size': cond_size, 'gamma': args.gamma, 'softquant': args.softquant}
+if args.data_format == 'ac32':
+    checkpoint['model_kwargs'].update({'subframe_size': 20, 'nb_subframes': 4, 'feature_dim': 38})
 print(checkpoint['model_kwargs'])
 model = fargan.FARGAN(*checkpoint['model_args'], **checkpoint['model_kwargs'])
 
 
 #discriminator
 disc_name = 'fdmresdisc'
-disc = osce_models.model_dict[disc_name](
-    architecture='free',
-    design='f_down',
-    fft_sizes_16k=[2**n for n in range(6, 12)],
-    freq_roi=[0, 7400],
-    max_channels=256,
-    noise_gain=0.0
-)
+disc_kwargs = {
+    'architecture': 'free',
+    'design': 'f_down',
+    'fft_sizes_16k': [2**n for n in range(6, 12)],
+    'freq_roi': [0, 7400],
+    'max_channels': 256,
+    'noise_gain': 0.0,
+}
+if args.data_format == 'ac32':
+    disc_kwargs.update({'fs': 8000, 'freq_roi': [0, 3700]})
+disc = osce_models.model_dict[disc_name](**disc_kwargs)
 
 loaded_checkpoint = None
 start_epoch = 1
@@ -278,11 +284,17 @@ checkpoint['sequence_length'] = sequence_length
 checkpoint['adam_betas'] = adam_betas
 checkpoint['model_args'] = ()
 checkpoint['model_kwargs'] = {'cond_size': cond_size, 'gamma': args.gamma, 'softquant': args.softquant}
+if args.data_format == 'ac32':
+    checkpoint['model_kwargs'].update({'subframe_size': 20, 'nb_subframes': 4, 'feature_dim': 38})
 checkpoint['state_dict'] = model.state_dict()
 
 
-dataset = FARGANDataset(features_file, signal_file, sequence_length=sequence_length)
+if args.data_format == 'ac32':
+    dataset = AC32FARGANDataset(features_file, signal_file, sequence_length=sequence_length)
+else:
+    dataset = FARGANDataset(features_file, signal_file, sequence_length=sequence_length)
 dataloader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=True, drop_last=True, num_workers=4)
+frame_size = model.frame_size
 
 
 optimizer = torch.optim.AdamW(model.parameters(), lr=lr, betas=adam_betas, eps=adam_eps)
@@ -371,7 +383,7 @@ if __name__ == '__main__':
                 #lpc = fargan.interp_lpc(lpc, 4)
                 periods = periods.to(device)
                 if True:
-                    target = target[:, :sequence_length*160]
+                    target = target[:, :sequence_length*frame_size]
                     #lpc = lpc[:,:sequence_length*4,:]
                     features = features[:,:sequence_length+4,:]
                     periods = periods[:,:sequence_length+4]
@@ -385,8 +397,8 @@ if __name__ == '__main__':
 
                 #nb_pre = random.randrange(1, 6)
                 nb_pre = 2
-                pre = target[:, :nb_pre*160]
-                output, _ = model(features, periods, target.size(1)//160 - nb_pre, pre=pre, states=None)
+                pre = target[:, :nb_pre*frame_size]
+                output, _ = model(features, periods, target.size(1)//frame_size - nb_pre, pre=pre, states=None)
                 output = torch.cat([pre, output], -1)
                 forward_end = time.perf_counter()
 
@@ -424,7 +436,7 @@ if __name__ == '__main__':
                     with torch.no_grad():
                         scores_real = disc(target.unsqueeze(1))
 
-                cont_loss = fargan.sig_loss(target[:, nb_pre*160:nb_pre*160+80], output[:, nb_pre*160:nb_pre*160+80])
+                cont_loss = fargan.sig_loss(target[:, nb_pre*frame_size:nb_pre*frame_size+frame_size//2], output[:, nb_pre*frame_size:nb_pre*frame_size+frame_size//2])
                 specc_loss = spect_loss(output, target.detach())
                 reg_loss = (.00*cont_loss + specc_loss)
 
