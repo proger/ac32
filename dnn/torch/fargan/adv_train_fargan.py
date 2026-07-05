@@ -189,7 +189,7 @@ parser.add_argument('output', type=str, help='path to output folder')
 
 parser.add_argument('--suffix', type=str, help="model name suffix", default="")
 parser.add_argument('--cuda-visible-devices', type=str, help="comma separates list of cuda visible device indices, default: CUDA_VISIBLE_DEVICES", default=None)
-parser.add_argument('--data-format', choices=['fargan', 'ac32'], default='fargan', help='training data format, default: fargan')
+parser.add_argument('--data-format', choices=['fargan', 'ac32', 'ac32-fargan'], default='fargan', help='training data format, default: fargan')
 
 
 model_group = parser.add_argument_group(title="model parameters")
@@ -251,6 +251,8 @@ checkpoint['model_args']    = ()
 checkpoint['model_kwargs']  = {'cond_size': cond_size, 'gamma': args.gamma, 'softquant': args.softquant}
 if args.data_format == 'ac32':
     checkpoint['model_kwargs'].update({'subframe_size': 20, 'nb_subframes': 4, 'feature_dim': 38})
+elif args.data_format == 'ac32-fargan':
+    checkpoint['model_kwargs'].update({'subframe_size': 20, 'nb_subframes': 4, 'feature_dim': 20})
 print(checkpoint['model_kwargs'])
 model = fargan.FARGAN(*checkpoint['model_args'], **checkpoint['model_kwargs'])
 
@@ -265,7 +267,7 @@ disc_kwargs = {
     'max_channels': 256,
     'noise_gain': 0.0,
 }
-if args.data_format == 'ac32':
+if args.data_format in ('ac32', 'ac32-fargan'):
     disc_kwargs.update({'fs': 8000, 'freq_roi': [0, 3700]})
 disc = osce_models.model_dict[disc_name](**disc_kwargs)
 
@@ -286,11 +288,15 @@ checkpoint['model_args'] = ()
 checkpoint['model_kwargs'] = {'cond_size': cond_size, 'gamma': args.gamma, 'softquant': args.softquant}
 if args.data_format == 'ac32':
     checkpoint['model_kwargs'].update({'subframe_size': 20, 'nb_subframes': 4, 'feature_dim': 38})
+elif args.data_format == 'ac32-fargan':
+    checkpoint['model_kwargs'].update({'subframe_size': 20, 'nb_subframes': 4, 'feature_dim': 20})
 checkpoint['state_dict'] = model.state_dict()
 
 
 if args.data_format == 'ac32':
     dataset = AC32FARGANDataset(features_file, signal_file, sequence_length=sequence_length)
+elif args.data_format == 'ac32-fargan':
+    dataset = FARGANDataset(features_file, signal_file, frame_size=80, sequence_length=sequence_length, nb_used_features=20, nb_features=20)
 else:
     dataset = FARGANDataset(features_file, signal_file, sequence_length=sequence_length)
 dataloader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=True, drop_last=True, num_workers=4)
