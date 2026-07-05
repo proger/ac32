@@ -2,6 +2,12 @@ import torch
 import numpy as np
 import fargan
 
+def ulaw2lin(u):
+    u = u.astype(np.float32) - 128
+    s = np.sign(u)
+    u = np.abs(u)
+    return s * (32768.0 / 255.0) * (np.exp(u / 128.0 * np.log(256.0)) - 1)
+
 class FARGANDataset(torch.utils.data.Dataset):
     def __init__(self,
                 feature_file,
@@ -59,3 +65,60 @@ class FARGANDataset(torch.utils.data.Dataset):
         #lpc=lpc[0,:,:]
 
         return features, periods, data, lpc
+
+class AC32FARGANDataset(torch.utils.data.Dataset):
+    def __init__(self,
+                feature_file,
+                signal_file,
+                frame_size=80,
+                sequence_length=15,
+                lookahead=1,
+                nb_used_features=38,
+                nb_features=55):
+
+        self.frame_size = frame_size
+        self.sequence_length = sequence_length
+        self.lookahead = lookahead
+        self.nb_features = nb_features
+        self.nb_used_features = nb_used_features
+        pcm_chunk_size = self.frame_size * self.sequence_length
+
+        data_u8 = np.memmap(signal_file, dtype='uint8', mode='r')
+        self.data = np.reshape(data_u8[:len(data_u8) // 4 * 4], (-1, 4))
+
+        self.nb_sequences = len(self.data) // pcm_chunk_size - 4
+        self.data = self.data[(4 - self.lookahead) * self.frame_size:]
+        self.data = self.data[:self.nb_sequences * pcm_chunk_size]
+
+        sizeof = self.data.strides[0]
+        stream_stride = self.data.strides[1]
+        self.data = np.lib.stride_tricks.as_strided(self.data, shape=(self.nb_sequences, pcm_chunk_size * 2, 4),
+                                           strides=(pcm_chunk_size * sizeof, sizeof, stream_stride))
+
+        self.features = np.reshape(np.memmap(feature_file, dtype='float32', mode='r'), (-1, nb_features))
+        sizeof = self.features.strides[-1]
+        self.features = np.lib.stride_tricks.as_strided(self.features, shape=(self.nb_sequences, self.sequence_length * 2 + 4, nb_features),
+                                           strides=(self.sequence_length * self.nb_features * sizeof, self.nb_features * sizeof, sizeof))
+
+        self.lpc = self.features[:, :, 39:55]
+        print("lpc_size:", self.lpc.shape)
+
+    def __len__(self):
+        return self.nb_sequences
+
+    def __getitem__(self, index):
+        features = self.features[index, :, :self.nb_used_features].copy()
+        features[:, 18:36] = 0
+        if self.lookahead != 0:
+            lpc = self.lpc[index, 4 - self.lookahead:-self.lookahead, :].copy()
+        else:
+            lpc = self.lpc[index, 4:, :].copy()
+        data_u8 = self.data[index, :, :]
+        prediction = ulaw2lin(data_u8[:, 1])
+        excitation = ulaw2lin(data_u8[:, 3])
+        data = np.clip(prediction + excitation, -32768, 32767).astype(np.float32) / 2**15
+        periods = np.round(0.1 + 50 * self.features[index, :, 36] + 100).astype('int')
+        periods = np.clip(periods, 32, 160)
+
+        return features, periods, data, lpc
+
