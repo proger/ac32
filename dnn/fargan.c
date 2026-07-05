@@ -221,5 +221,5 @@ void fargan_synthesize_int(FARGANState *st, opus_int16 *pcm, const float *featur
   int i;
   float fpcm[FARGAN_FRAME_SIZE];
   fargan_synthesize(st, fpcm, features);
-  for (i=0;i<LPCNET_FRAME_SIZE;i++) pcm[i] = (int)floor(.5 + MIN32(32767, MAX32(-32767, 32768.f*fpcm[i])));
+  for (i=0;i<FARGAN_FRAME_SIZE;i++) pcm[i] = (int)floor(.5 + MIN32(32767, MAX32(-32767, 32768.f*fpcm[i])));
 }

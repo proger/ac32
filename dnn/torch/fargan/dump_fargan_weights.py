@@ -55,8 +55,8 @@ if __name__ == "__main__":
 
     print(f"loading weights from {args.weightfile}...")
     saved_gen= torch.load(args.weightfile, map_location='cpu')
-    saved_gen['model_args']    = ()
-    saved_gen['model_kwargs']  = {'cond_size': 256, 'gamma': 0.9}
+    saved_gen.setdefault('model_args', ())
+    saved_gen.setdefault('model_kwargs', {'cond_size': 256, 'gamma': 0.9})
 
     model = fargan.FARGAN(*saved_gen['model_args'], **saved_gen['model_kwargs'])
     model.load_state_dict(saved_gen['state_dict'], strict=False)

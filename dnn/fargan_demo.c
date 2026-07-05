@@ -193,10 +193,10 @@ int main(int argc, char **argv) {
     } else if (mode == MODE_FARGAN_SYNTHESIS) {
         FARGANState fargan;
         size_t ret, i;
-        int skip = LPCNET_FRAME_SIZE/2;
+        int skip = FARGAN_FRAME_SIZE/2;
         int stop=0;
         float in_features[5*NB_FEATURES];
-        float zeros[320] = {0};
+        float zeros[FARGAN_CONT_SAMPLES] = {0};
         fargan_init(&fargan);
 #ifdef USE_WEIGHTS_FILE
         fargan_load_model(&fargan, data, len);
@@ -209,8 +209,8 @@ int main(int argc, char **argv) {
         fargan_cont(&fargan, zeros, in_features);
         while (1) {
             float features[NB_FEATURES];
-            float fpcm[LPCNET_FRAME_SIZE];
-            opus_int16 pcm[LPCNET_FRAME_SIZE];
+            float fpcm[FARGAN_FRAME_SIZE];
+            opus_int16 pcm[FARGAN_FRAME_SIZE];
             ret = fread(in_features, sizeof(features[0]), NB_FEATURES, fin);
             if (stop || feof(fin) || ret != NB_FEATURES) {
                stop++;
@@ -218,12 +218,12 @@ int main(int argc, char **argv) {
                OPUS_COPY(features, in_features, NB_FEATURES);
             }
             fargan_synthesize(&fargan, fpcm, features);
-            for (i=0;i<LPCNET_FRAME_SIZE;i++) pcm[i] = (int)floor(.5 + MIN32(32767, MAX32(-32767, 32768.f*fpcm[i])));
+            for (i=0;i<FARGAN_FRAME_SIZE;i++) pcm[i] = (int)floor(.5 + MIN32(32767, MAX32(-32767, 32768.f*fpcm[i])));
             if (stop==2) {
-               fwrite(pcm+skip, sizeof(pcm[0]), LPCNET_FRAME_SIZE/2, fout);
+               fwrite(pcm+skip, sizeof(pcm[0]), FARGAN_FRAME_SIZE/2, fout);
                break;
             }
-            fwrite(pcm+skip, sizeof(pcm[0]), LPCNET_FRAME_SIZE-skip, fout);
+            fwrite(pcm+skip, sizeof(pcm[0]), FARGAN_FRAME_SIZE-skip, fout);
             skip=0;
         }
 #ifdef ENABLE_DRED

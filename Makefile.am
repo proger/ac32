@@ -307,9 +307,12 @@ endif
 
 if EXTRA_PROGRAMS
 if ENABLE_DEEP_PLC
-noinst_PROGRAMS += fargan_demo dump_data dump_weights_blob dred_compare
+noinst_PROGRAMS += fargan_demo fargan_speedtest dump_data dump_weights_blob dred_compare
 fargan_demo_SOURCES = dnn/fargan_demo.c
 fargan_demo_LDADD = $(LPCNET_OBJ) $(CELT_OBJ) $(LIBM)
+
+fargan_speedtest_SOURCES = dnn/fargan_speedtest.c
+fargan_speedtest_LDADD = $(LPCNET_OBJ) $(CELT_OBJ) $(LIBM)
 
 dred_compare_SOURCES = dnn/dred_compare.c
 dred_compare_LDADD = $(LPCNET_OBJ) $(CELT_OBJ) $(LIBM)
