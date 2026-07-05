@@ -228,23 +228,28 @@ class FARGANSub(nn.Module):
         self.subframe_size = subframe_size
         self.nb_subframes = nb_subframes
         self.cond_size = cond_size
+        self.fwc0_size = 144
+        self.gru1_size = 120
+        self.gru2_size = 96
+        self.gru3_size = 96
+        self.skip_size = 96
         self.cond_gain_dense = nn.Linear(80, 1)
 
         #self.sig_dense1 = nn.Linear(4*self.subframe_size+self.passthrough_size+self.cond_size, self.cond_size, bias=False)
-        self.fwc0 = FWConv(2*self.subframe_size+80+4, 192, softquant=softquant)
-        self.gru1 = nn.GRUCell(192+2*self.subframe_size, 160, bias=False)
-        self.gru2 = nn.GRUCell(160+2*self.subframe_size, 128, bias=False)
-        self.gru3 = nn.GRUCell(128+2*self.subframe_size, 128, bias=False)
+        self.fwc0 = FWConv(2*self.subframe_size+80+4, self.fwc0_size, softquant=softquant)
+        self.gru1 = nn.GRUCell(self.fwc0_size+2*self.subframe_size, self.gru1_size, bias=False)
+        self.gru2 = nn.GRUCell(self.gru1_size+2*self.subframe_size, self.gru2_size, bias=False)
+        self.gru3 = nn.GRUCell(self.gru2_size+2*self.subframe_size, self.gru3_size, bias=False)
 
-        self.gru1_glu = GLU(160, softquant=softquant)
-        self.gru2_glu = GLU(128, softquant=softquant)
-        self.gru3_glu = GLU(128, softquant=softquant)
-        self.skip_glu = GLU(128, softquant=softquant)
+        self.gru1_glu = GLU(self.gru1_size, softquant=softquant)
+        self.gru2_glu = GLU(self.gru2_size, softquant=softquant)
+        self.gru3_glu = GLU(self.gru3_size, softquant=softquant)
+        self.skip_glu = GLU(self.skip_size, softquant=softquant)
         #self.ptaps_dense = nn.Linear(4*self.cond_size, 5)
 
-        self.skip_dense = nn.Linear(192+160+2*128+2*self.subframe_size, 128, bias=False)
-        self.sig_dense_out = nn.Linear(128, self.subframe_size, bias=False)
-        self.gain_dense_out = nn.Linear(192, 4)
+        self.skip_dense = nn.Linear(self.fwc0_size+self.gru1_size+self.gru2_size+self.gru3_size+2*self.subframe_size, self.skip_size, bias=False)
+        self.sig_dense_out = nn.Linear(self.skip_size, self.subframe_size, bias=False)
+        self.gain_dense_out = nn.Linear(self.fwc0_size, 4)
 
         if softquant:
             self.gru1 = soft_quant(self.gru1, names=['weight_hh', 'weight_ih'])
@@ -337,9 +342,9 @@ class FARGAN(nn.Module):
         nb_pre_frames = pre.size(1)//self.frame_size if pre is not None else 0
 
         states = (
-            torch.zeros(batch_size, 160, device=device),
-            torch.zeros(batch_size, 128, device=device),
-            torch.zeros(batch_size, 128, device=device),
+            torch.zeros(batch_size, self.sig_net.gru1_size, device=device),
+            torch.zeros(batch_size, self.sig_net.gru2_size, device=device),
+            torch.zeros(batch_size, self.sig_net.gru3_size, device=device),
             torch.zeros(batch_size, (2*self.subframe_size+80+4)*1, device=device)
         )
 
