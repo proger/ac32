@@ -12,6 +12,34 @@ import fargan
 from dataset import AC32FARGANDataset, FARGANDataset
 from stft_loss import *
 
+def get_rng_state():
+    state = {
+        'torch': torch.get_rng_state(),
+        'numpy': np.random.get_state(),
+        'random': random.getstate()
+    }
+    if torch.cuda.is_available():
+        state['cuda'] = torch.cuda.get_rng_state_all()
+    return state
+
+def set_rng_state(state):
+    if not isinstance(state, dict):
+        return
+    if 'torch' in state:
+        torch.set_rng_state(state['torch'])
+    if 'numpy' in state:
+        np.random.set_state(state['numpy'])
+    if 'random' in state:
+        random.setstate(state['random'])
+    if 'cuda' in state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state['cuda'])
+
+def optimizer_to(optimizer, device):
+    for state in optimizer.state.values():
+        for key, value in state.items():
+            if torch.is_tensor(value):
+                state[key] = value.to(device)
+
 parser = argparse.ArgumentParser()
 
 parser.add_argument('features', type=str, help='path to feature file in .f32 format')
@@ -85,9 +113,15 @@ model = fargan.FARGAN(*checkpoint['model_args'], **checkpoint['model_kwargs'])
 #model = fargan.FARGAN()
 #model = nn.DataParallel(model)
 
+loaded_checkpoint = None
+start_epoch = 1
+batch_count = 0
 if type(args.initial_checkpoint) != type(None):
-    checkpoint = torch.load(args.initial_checkpoint, map_location='cpu')
-    model.load_state_dict(checkpoint['state_dict'], strict=False)
+    loaded_checkpoint = torch.load(args.initial_checkpoint, map_location='cpu')
+    checkpoint = loaded_checkpoint
+    model.load_state_dict(loaded_checkpoint['state_dict'], strict=False)
+    start_epoch = int(loaded_checkpoint.get('epoch', 0)) + 1
+    batch_count = int(loaded_checkpoint.get('batch_count', 0))
 
 checkpoint['state_dict']    = model.state_dict()
 
@@ -108,14 +142,23 @@ optimizer = torch.optim.AdamW(model.parameters(), lr=lr, betas=adam_betas, eps=a
 # learning rate scheduler
 scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer=optimizer, lr_lambda=lambda x : 1 / (1 + lr_decay * x))
 
+if loaded_checkpoint is not None:
+    if 'optimizer_state_dict' in loaded_checkpoint:
+        optimizer.load_state_dict(loaded_checkpoint['optimizer_state_dict'])
+    if 'scheduler_state_dict' in loaded_checkpoint:
+        scheduler.load_state_dict(loaded_checkpoint['scheduler_state_dict'])
+    set_rng_state(loaded_checkpoint.get('rng_state'))
+
 states = None
 
 spect_loss =  MultiResolutionSTFTLoss(device).to(device)
 
 if __name__ == '__main__':
     model.to(device)
+    if loaded_checkpoint is not None and 'optimizer_state_dict' in loaded_checkpoint:
+        optimizer_to(optimizer, device)
 
-    for epoch in range(1, epochs + 1):
+    for epoch in range(start_epoch, epochs + 1):
 
         running_specc = 0
         running_cont_loss = 0
@@ -162,6 +205,7 @@ if __name__ == '__main__':
                 #model.clip_weights()
 
                 scheduler.step()
+                batch_count += 1
 
                 running_specc += specc_loss.detach().cpu().item()
                 running_cont_loss += cont_loss.detach().cpu().item()
@@ -175,6 +219,10 @@ if __name__ == '__main__':
         # save checkpoint
         checkpoint_path = os.path.join(checkpoint_dir, f'fargan{args.suffix}_{epoch}.pth')
         checkpoint['state_dict'] = model.state_dict()
+        checkpoint['optimizer_state_dict'] = optimizer.state_dict()
+        checkpoint['scheduler_state_dict'] = scheduler.state_dict()
+        checkpoint['batch_count'] = batch_count
+        checkpoint['rng_state'] = get_rng_state()
         checkpoint['loss'] = running_loss / len(dataloader)
         checkpoint['epoch'] = epoch
         torch.save(checkpoint, checkpoint_path)
