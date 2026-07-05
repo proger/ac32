@@ -78,7 +78,7 @@ static void run_fargan_subframe(FARGANState *st, float *pcm, const float *cond, 
   float pitch_gate[4];
   float gain;
   float gain_1;
-  float skip_cat[10000];
+  float skip_cat[SIG_NET_SKIP_DENSE_IN_SIZE];
   float skip_out[SIG_NET_SKIP_DENSE_OUT_SIZE];
   FARGAN *model;
 
