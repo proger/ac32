@@ -264,7 +264,7 @@ disc_kwargs = {
     'design': 'f_down',
     'fft_sizes_16k': [2**n for n in range(6, 12)],
     'freq_roi': [0, 7400],
-    'max_channels': 256,
+    'max_channels': 128,
     'noise_gain': 0.0,
 }
 if args.data_format in ('ac32', 'ac32-fargan'):

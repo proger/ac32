@@ -139,7 +139,7 @@ if checkpoint_path is None:
     if checkpoint_path is not None:
         print(f"auto-resuming from latest checkpoint: {checkpoint_path}")
 if checkpoint_path is not None:
-    loaded_checkpoint = torch.load(checkpoint_path, map_location='cpu')
+    loaded_checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
     checkpoint = loaded_checkpoint
     model.load_state_dict(loaded_checkpoint['state_dict'], strict=False)
     start_epoch = int(loaded_checkpoint.get('epoch', 0)) + 1
